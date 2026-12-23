@@ -44,13 +44,27 @@ if TYPE_CHECKING:
 __all__ = ["SweepResult"]
 
 # What a swept argument is: one value per member (float), or one list per
-# member (list[float]).
-_FLOAT, _LIST = "float", "list[float]"
+# member (list[float]). An int parameter stays fixed and refuses arrays.
+_FLOAT, _LIST, _INT = "float", "list[float]", "int"
+
+
+def _is_int_annotation(annotation: Any, scope: dict[str, Any]) -> bool:
+    """Whether *annotation* names ``int`` (not a subclass such as ``bool``)."""
+    if annotation is int:
+        return True
+    if isinstance(annotation, str):
+        if annotation == "int":
+            return True
+        try:
+            annotation = eval(annotation, scope)
+        except Exception:
+            return False
+    return annotation is int
 
 
 def _kinds(program: Any, count: int) -> tuple[list[str | None], list[str]]:
     """The kind of the parameter each of *count* positional arguments of
-    *program* goes to (``_FLOAT``, ``_LIST`` or None), and its name."""
+    *program* goes to (``_FLOAT``, ``_LIST``, ``_INT`` or None), and its name."""
     from ..compiler import ScheduledKernel
     from ..kernel import _kernel
 
@@ -69,16 +83,31 @@ def _kinds(program: Any, count: int) -> tuple[list[str | None], list[str]]:
         return [None] * count, [""] * count
     kinds_by_index = getattr(kernel, "_kinds", {})
     names_all = getattr(kernel, "_names", ())
+    signature = getattr(kernel, "__signature__", None)
+    parameters = signature.parameters if signature is not None else None
+    annotations = getattr(fn, "__annotations__", {}) if parameters is None else None
+    scope = getattr(fn, "__globals__", {})
     code = fn.__code__
     positional = code.co_argcount
     kinds: list[str | None] = []
     names: list[str] = []
     for i in range(count):
+        name = names_all[i] if i < len(names_all) else f"argument {i}"
         kind = kinds_by_index.get(i) if i < positional else None
-        kinds.append(
-            _FLOAT if kind == _kernel._FLOAT else _LIST if kind == _kernel._VECTOR else None
-        )
-        names.append(names_all[i] if i < len(names_all) else f"argument {i}")
+        if kind == _kernel._FLOAT:
+            kinds.append(_FLOAT)
+        elif kind == _kernel._VECTOR:
+            kinds.append(_LIST)
+        elif i < positional:
+            if parameters is not None:
+                param = parameters.get(name)
+                annotation = param.annotation if param is not None else None
+            else:
+                annotation = annotations.get(name) if annotations is not None else None
+            kinds.append(_INT if _is_int_annotation(annotation, scope) else None)
+        else:
+            kinds.append(None)
+        names.append(name)
     return kinds, names
 
 
@@ -87,6 +116,14 @@ def _swept_array(value: Any, kind: str | None, name: str) -> npt.NDArray[np.floa
     where it is one value."""
     if kind is None:
         return None
+    if kind == _INT:
+        if isinstance(value, np.ndarray) and value.ndim == 0:
+            return None
+        raise InvalidTypeError(
+            f"{name!r} is an int parameter, which a sweep does not sweep; got {_shown(value)}. "
+            "Sweep a float parameter instead (idle_ns: float, then wait(line, idle_ns * "
+            "pulse.ns)), or call simulate once per value"
+        )
     if kind == _FLOAT and isinstance(value, np.ndarray) and value.ndim == 0:
         # An array of no dimensions is one value, whatever its class.
         return None

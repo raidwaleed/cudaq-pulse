@@ -225,6 +225,58 @@ def test_which_arguments_sweep():
     assert pulse.simulate(generic, np.array([0.1, 0.2])).shape == (2,)
 
 
+@pytest.mark.level0
+def test_an_int_parameter_refuses_an_array_or_list():
+    q = _qubit()
+
+    @pulse.kernel
+    def ramsey(qudit, idle_cycles: int, amplitude: float):
+        line = get_drive_line(qudit)
+        drive(line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+        wait(line, idle_cycles)
+        drive(line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+
+    for waits in (np.array([40, 80]), [40, 80], (40, 80)):
+        with pytest.raises(
+            pulse.InvalidTypeError, match="'idle_cycles' is an int parameter.*does not sweep"
+        ):
+            pulse.simulate(ramsey, q, waits, 0.08)
+
+    # Compiled kernels and live (non-string) int annotations refuse the same way.
+    compiled = pulse.compile(ramsey)
+    with pytest.raises(
+        pulse.InvalidTypeError, match="'idle_cycles' is an int parameter.*does not sweep"
+    ):
+        pulse.simulate(compiled, q, np.array([40, 80]), 0.08)
+
+    def _live_int(qudit, idle_cycles, amplitude):
+        line = get_drive_line(qudit)
+        wait(line, idle_cycles)
+        drive(line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+
+    _live_int.__annotations__ = {"idle_cycles": int, "amplitude": float}
+    live_int = pulse.kernel(_live_int)
+    with pytest.raises(
+        pulse.InvalidTypeError, match="'idle_cycles' is an int parameter.*does not sweep"
+    ):
+        pulse.simulate(live_int, q, [40, 80], 0.08)
+
+    # One int still runs, alone or alongside a swept float parameter.
+    assert isinstance(pulse.simulate(ramsey, q, 40, 0.08), pulse.SimulationResult)
+    assert pulse.simulate(ramsey, q, 40, [0.05, 0.08]).shape == (2,)
+
+    # An unannotated parameter still takes an array as one value.
+    @pulse.kernel
+    def with_samples(qudit, samples):
+        line = get_drive_line(qudit)
+        drive(line, custom_samples(samples))
+
+    assert isinstance(
+        pulse.simulate(with_samples, q, np.array([0.05, 0.1, 0.05, 0.0])),
+        pulse.SimulationResult,
+    )
+
+
 def test_shapes_that_do_not_broadcast_are_refused():
     q = _qubit()
     with pytest.raises(pulse.InvalidValueError, match="do not broadcast together: amplitude"):

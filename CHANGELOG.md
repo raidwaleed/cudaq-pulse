@@ -2304,6 +2304,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`pulse.simulate` refuses an array, list or tuple given for an `int`
+  parameter before tracing the kernel.** Passing an array or list to an
+  `int`-annotated parameter now raises `InvalidTypeError` naming the
+  parameter and noting that sweeps sweep `float` parameters instead (or
+  to call `simulate` once per value), rather than failing during tracing
+  (#1160).
 - **A driven range of a simulation finds its stretches of constant
   coefficients without a Python step per time step.** The CPU stepper
   looked at every step of a driven range in turn for the start of a
